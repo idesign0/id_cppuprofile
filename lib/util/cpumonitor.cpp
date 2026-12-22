@@ -7,6 +7,10 @@
 //
 // Author: Cédric CHEDALEUX <cedric.chedaleux@orange.com> et al.
 
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
 #include "cpumonitor.h"
 #include <fstream>
 #include <sstream>
@@ -34,6 +38,12 @@ size_t uprofile::CpuMonitor::getNumberOfCPUCores()
         if (str.rfind("processor", 0) == 0) {
             nbCores++;
         }
+    }
+#elif defined(__APPLE__)
+    int ncpu = 0;
+    size_t len = sizeof(ncpu);
+    if (sysctlbyname("hw.ncpu", &ncpu, &len, nullptr, 0) == 0 && ncpu > 0) {
+        nbCores = static_cast<size_t>(ncpu);
     }
 #endif
     return nbCores;
@@ -93,6 +103,34 @@ vector<float> uprofile::CpuMonitor::getUsage()
                 break;
             }
         }
+    }
+#elif defined(__APPLE__)
+    // The Mach equivalent of /proc/stat: per-CPU tick counters, from which the load is the share of
+    // non-idle ticks since the previous reading -- the same delta the Linux branch computes above.
+    natural_t cpuCount = 0;
+    processor_cpu_load_info_t loads = nullptr;
+    mach_msg_type_number_t infoCount = 0;
+    if (host_processor_info(
+            mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &cpuCount,
+            reinterpret_cast<processor_info_array_t*>(&loads), &infoCount) == KERN_SUCCESS) {
+        for (natural_t cpuIndex = 0; cpuIndex < cpuCount; ++cpuIndex) {
+            size_t idleTime = loads[cpuIndex].cpu_ticks[CPU_STATE_IDLE];
+            size_t totalTime = 0;
+            for (int state = 0; state < CPU_STATE_MAX; ++state) {
+                totalTime += loads[cpuIndex].cpu_ticks[state];
+            }
+            const size_t totalDelta = totalTime - m_lastTotalTimes[cpuIndex];
+            float cpuLoad = 0.0;
+            if (totalDelta > 0) {
+                cpuLoad = 100.0 * (1.0 - (float)(idleTime - m_lastIdleTimes[cpuIndex]) / (float)totalDelta);
+            }
+            usages.push_back(cpuLoad);
+            m_lastIdleTimes[cpuIndex] = idleTime;
+            m_lastTotalTimes[cpuIndex] = totalTime;
+        }
+        vm_deallocate(
+            mach_task_self(), reinterpret_cast<vm_address_t>(loads),
+            infoCount * sizeof(integer_t));
     }
 #endif
 

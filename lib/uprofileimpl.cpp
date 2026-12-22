@@ -12,6 +12,11 @@
 #include <iostream>
 #include <sstream>
 
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
+
 #if defined(__linux__)
 #include <sys/sysinfo.h>
 #include <unistd.h>
@@ -326,6 +331,28 @@ void UProfileImpl::getSystemMemory(int& totalMem, int& availableMem, int& freeMe
                 ls >> availableMem;
                 break;
             }
+        }
+    }
+#elif defined(__APPLE__)
+    // Same unit as /proc/meminfo: kibibytes. hw.memsize is the installed RAM; the page counts come
+    // from the Mach VM statistics, where free_count is the free list and what a Linux kernel would
+    // call available is the free and inactive pages together.
+    uint64_t memsize = 0;
+    size_t memsizeLen = sizeof(memsize);
+    if (sysctlbyname("hw.memsize", &memsize, &memsizeLen, nullptr, 0) == 0) {
+        totalMem = static_cast<int>(memsize / 1024);
+    }
+    vm_size_t pageSize = 0;
+    mach_port_t host = mach_host_self();
+    if (host_page_size(host, &pageSize) == KERN_SUCCESS) {
+        vm_statistics64_data_t vmstat;
+        mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+        if (host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vmstat), &count)
+            == KERN_SUCCESS) {
+            freeMem = static_cast<int>(static_cast<uint64_t>(vmstat.free_count) * pageSize / 1024);
+            availableMem = static_cast<int>(
+                (static_cast<uint64_t>(vmstat.free_count) + static_cast<uint64_t>(vmstat.inactive_count))
+                * pageSize / 1024);
         }
     }
 #endif

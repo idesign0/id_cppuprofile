@@ -14,8 +14,11 @@
 #if defined(_WIN32)
 /* Build as a Win32 DLL */
 #define UPROFAPI __declspec(dllexport)
-#elif defined(__linux__)
-/* Build as a shared library */
+#elif defined(__GNUC__) || defined(__clang__)
+/* Build as a shared library: any ELF or Mach-O target built by GCC or clang. This used to test
+   __linux__ alone, which left UPROFAPI empty on macOS while the library still compiles with
+   -fvisibility=hidden, so every symbol of the public API was hidden and consumers failed to link
+   with "Undefined symbols for architecture arm64: uprofile::getSystemMemory(int&, int&, int&)". */
 #define UPROFAPI __attribute__((visibility("default")))
 #endif // if defined(_UPROFILE_BUILD_SHARED)
 
